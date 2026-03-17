@@ -1,0 +1,512 @@
+{% extends "base.html" %}
+{% block title %}Analyzing — Codexia{% endblock %}
+
+{% block head %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.6/marked.min.js"></script>
+{% endblock %}
+
+{% block content %}
+<div class="results-wrap" id="app" data-job="{{ job_id }}">
+
+  <!-- Loading State -->
+  <div id="loading-state" class="loading-state">
+    <div class="loading-inner">
+      <div class="loading-logo">
+        <span class="logo-bracket">[</span>CODEXIA<span class="logo-bracket">]</span>
+      </div>
+      <p class="loading-repo">{{ repo_url }}</p>
+
+      <div class="progress-wrap">
+        <div class="progress-bar">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+        <span class="progress-pct" id="progress-pct">0%</span>
+      </div>
+
+      <p class="loading-detail" id="loading-detail">Initializing...</p>
+
+      <div class="loading-steps" id="loading-steps">
+        <div class="lstep" id="lstep-fetch">
+          <span class="lstep-icon">○</span> Fetching repository
+        </div>
+        <div class="lstep" id="lstep-parse">
+          <span class="lstep-icon">○</span> Parsing source files
+        </div>
+        <div class="lstep" id="lstep-ai">
+          <span class="lstep-icon">○</span> Running AI analysis
+        </div>
+        <div class="lstep" id="lstep-graph">
+          <span class="lstep-icon">○</span> Building knowledge graph
+        </div>
+        <div class="lstep" id="lstep-docs">
+          <span class="lstep-icon">○</span> Generating documentation
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Error State -->
+  <div id="error-state" class="error-state" style="display:none;">
+    <div class="error-inner">
+      <div class="error-icon">✗</div>
+      <h2>Analysis Failed</h2>
+      <p id="error-msg"></p>
+      <a href="/" class="btn-primary">Try Again</a>
+    </div>
+  </div>
+
+  <!-- Results State -->
+  <div id="results-state" style="display:none;">
+
+    <!-- Results Header -->
+    <div class="results-header">
+      <div class="results-meta">
+        <h1 class="results-title" id="r-repo-name"></h1>
+        <div class="results-tags" id="r-tags"></div>
+      </div>
+      <div class="results-stats" id="r-stats"></div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="tabs-bar">
+      <button class="tab-btn active" data-tab="overview">Overview</button>
+      <button class="tab-btn" data-tab="graph">Dependency Graph</button>
+      <button class="tab-btn" data-tab="modules">Modules</button>
+      <button class="tab-btn" data-tab="docs">Documentation</button>
+    </div>
+
+    <!-- Tab: Overview -->
+    <div class="tab-panel active" id="tab-overview">
+      <div class="overview-grid">
+        <div class="overview-left">
+          <div class="info-card">
+            <h3 class="card-title">Project Overview</h3>
+            <p id="r-overview"></p>
+          </div>
+          <div class="info-card">
+            <h3 class="card-title">Architecture</h3>
+            <div class="arch-layers" id="r-arch-layers"></div>
+          </div>
+        </div>
+        <div class="overview-right">
+          <div class="info-card">
+            <h3 class="card-title">Tech Stack</h3>
+            <div class="tag-cloud" id="r-stack"></div>
+          </div>
+          <div class="info-card">
+            <h3 class="card-title">Entry Points</h3>
+            <div class="entry-list" id="r-entries"></div>
+          </div>
+          <div class="info-card">
+            <h3 class="card-title">Layer Distribution</h3>
+            <div class="layer-chart" id="r-layer-chart"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab: Graph -->
+    <div class="tab-panel" id="tab-graph" style="display:none;">
+      <div class="graph-container">
+        <div class="graph-legend" id="graph-legend"></div>
+        <div class="graph-tooltip" id="graph-tooltip"></div>
+        <svg id="dep-graph"></svg>
+        <div class="graph-controls">
+          <button class="graph-btn" id="btn-reset-zoom">Reset View</button>
+          <button class="graph-btn" id="btn-freeze">Freeze</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab: Modules -->
+    <div class="tab-panel" id="tab-modules" style="display:none;">
+      <div class="modules-header">
+        <input type="text" class="module-search" id="module-search" placeholder="Filter modules...">
+        <div class="module-filter-btns" id="layer-filter-btns"></div>
+      </div>
+      <div class="modules-list" id="modules-list"></div>
+    </div>
+
+    <!-- Tab: Docs -->
+    <div class="tab-panel" id="tab-docs" style="display:none;">
+      <div class="docs-toolbar">
+        <button class="btn-secondary" id="copy-docs">Copy Markdown</button>
+        <button class="btn-secondary" id="download-docs">Download .md</button>
+      </div>
+      <div class="docs-content" id="docs-content"></div>
+    </div>
+
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const JOB_ID = document.getElementById('app').dataset.job;
+let analysisData = null;
+let graphSimulation = null;
+let isFrozen = false;
+
+// ── Polling ────────────────────────────────────────────────────────────────
+function updateLoadingStep(progress) {
+  const steps = [
+    { id: 'lstep-fetch', threshold: 5  },
+    { id: 'lstep-parse', threshold: 20 },
+    { id: 'lstep-ai',    threshold: 35 },
+    { id: 'lstep-graph', threshold: 80 },
+    { id: 'lstep-docs',  threshold: 90 },
+  ];
+  steps.forEach(({ id, threshold }) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (progress >= threshold + 10) {
+      el.querySelector('.lstep-icon').textContent = '✓';
+      el.classList.add('done');
+    } else if (progress >= threshold) {
+      el.querySelector('.lstep-icon').textContent = '◉';
+      el.classList.add('active');
+    }
+  });
+}
+
+async function poll() {
+  try {
+    const res = await fetch(`/api/status/${JOB_ID}`);
+    const data = await res.json();
+
+    if (data.status === 'error') {
+      document.getElementById('loading-state').style.display = 'none';
+      document.getElementById('error-state').style.display = 'flex';
+      document.getElementById('error-msg').textContent = data.error || 'Unknown error';
+      return;
+    }
+
+    if (data.status === 'done') {
+      document.getElementById('progress-fill').style.width = '100%';
+      document.getElementById('progress-pct').textContent = '100%';
+      setTimeout(() => {
+        document.getElementById('loading-state').style.display = 'none';
+        document.getElementById('results-state').style.display = 'block';
+        renderResults(data.data);
+      }, 400);
+      return;
+    }
+
+    // Still running
+    const pct = data.progress || 0;
+    document.getElementById('progress-fill').style.width = pct + '%';
+    document.getElementById('progress-pct').textContent = pct + '%';
+    document.getElementById('loading-detail').textContent = data.detail || '';
+    updateLoadingStep(pct);
+
+    setTimeout(poll, 1500);
+
+  } catch (e) {
+    setTimeout(poll, 2000);
+  }
+}
+
+poll();
+
+// ── Render Results ─────────────────────────────────────────────────────────
+function renderResults(data) {
+  analysisData = data;
+  const arch = data.architecture;
+
+  // Header
+  document.title = `${data.owner}/${data.repo_name} — Codexia`;
+  document.getElementById('r-repo-name').textContent = `${data.owner}/${data.repo_name}`;
+
+  const tagsEl = document.getElementById('r-tags');
+  [arch.project_type, arch.architecture_pattern, arch.main_language].filter(Boolean).forEach(t => {
+    const span = document.createElement('span');
+    span.className = 'result-tag';
+    span.textContent = t;
+    tagsEl.appendChild(span);
+  });
+
+  const statsEl = document.getElementById('r-stats');
+  statsEl.innerHTML = `
+    <div class="stat"><span class="stat-n">${data.total_files}</span><span class="stat-l">FILES</span></div>
+    <div class="stat"><span class="stat-n">${data.graph.nodes.length}</span><span class="stat-l">NODES</span></div>
+    <div class="stat"><span class="stat-n">${data.graph.edges.length}</span><span class="stat-l">EDGES</span></div>
+  `;
+
+  // Overview tab
+  document.getElementById('r-overview').textContent = arch.overview || '';
+
+  const layersEl = document.getElementById('r-arch-layers');
+  const layers = arch.layers || {};
+  Object.entries(layers).forEach(([layer, files]) => {
+    if (!files || files.length === 0) return;
+    const div = document.createElement('div');
+    div.className = 'arch-layer-row';
+    div.innerHTML = `<span class="layer-badge layer-${layer}">${layer}</span>
+      <span class="layer-files">${files.map(f => `<code>${f.split('/').pop()}</code>`).join(' ')}</span>`;
+    layersEl.appendChild(div);
+  });
+
+  const stackEl = document.getElementById('r-stack');
+  (arch.tech_stack || arch.frameworks || []).forEach(t => {
+    const span = document.createElement('span');
+    span.className = 'tech-tag';
+    span.textContent = t;
+    stackEl.appendChild(span);
+  });
+
+  const entriesEl = document.getElementById('r-entries');
+  (arch.entry_points || []).forEach(ep => {
+    const div = document.createElement('div');
+    div.className = 'entry-item';
+    div.innerHTML = `<code>${ep}</code>`;
+    entriesEl.appendChild(div);
+  });
+
+  renderLayerChart(data.modules);
+  renderModules(data.modules);
+  renderDocs(data.docs_md);
+
+  // Graph renders when its tab is clicked (lazily)
+}
+
+function renderLayerChart(modules) {
+  const counts = {};
+  modules.forEach(m => {
+    const l = m.analysis.layer || 'utility';
+    counts[l] = (counts[l] || 0) + 1;
+  });
+  const total = modules.length;
+  const colors = {
+    ui:'#00F5D4', api:'#FFB800', service:'#FF6B6B',
+    database:'#A855F7', middleware:'#3B82F6',
+    utility:'#6B7280', config:'#F97316', test:'#22C55E'
+  };
+  const el = document.getElementById('r-layer-chart');
+  el.innerHTML = '';
+  Object.entries(counts).sort((a,b) => b[1]-a[1]).forEach(([layer, count]) => {
+    const pct = Math.round(count / total * 100);
+    el.innerHTML += `
+      <div class="lc-row">
+        <span class="lc-label">${layer}</span>
+        <div class="lc-bar-wrap">
+          <div class="lc-bar" style="width:${pct}%;background:${colors[layer]||'#6B7280'}"></div>
+        </div>
+        <span class="lc-count">${count}</span>
+      </div>`;
+  });
+}
+
+// ── Tabs ──────────────────────────────────────────────────────────────────
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-panel').forEach(p => p.style.display = 'none');
+    btn.classList.add('active');
+    const panel = document.getElementById('tab-' + btn.dataset.tab);
+    if (panel) panel.style.display = 'block';
+    if (btn.dataset.tab === 'graph' && analysisData) {
+      setTimeout(() => renderGraph(analysisData.graph), 50);
+    }
+  });
+});
+
+// ── Modules Tab ───────────────────────────────────────────────────────────
+function renderModules(modules) {
+  const layers = [...new Set(modules.map(m => m.analysis.layer || 'utility'))];
+  const filterEl = document.getElementById('layer-filter-btns');
+  const all = document.createElement('button');
+  all.className = 'filter-btn active';
+  all.textContent = 'All';
+  all.dataset.layer = '';
+  filterEl.appendChild(all);
+  layers.forEach(l => {
+    const b = document.createElement('button');
+    b.className = `filter-btn layer-btn-${l}`;
+    b.textContent = l;
+    b.dataset.layer = l;
+    filterEl.appendChild(b);
+  });
+
+  filterEl.addEventListener('click', e => {
+    if (!e.target.classList.contains('filter-btn')) return;
+    filterEl.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+    e.target.classList.add('active');
+    filterModules();
+  });
+
+  document.getElementById('module-search').addEventListener('input', filterModules);
+
+  const list = document.getElementById('modules-list');
+  modules.forEach(m => {
+    const card = document.createElement('div');
+    card.className = `module-card`;
+    card.dataset.layer = m.analysis.layer || 'utility';
+    card.dataset.path = m.path.toLowerCase();
+    const fns = (m.functions || []).slice(0, 6).join(', ');
+    const cls = (m.classes || []).slice(0, 4).join(', ');
+    const resps = (m.analysis.key_responsibilities || []).map(r => `<li>${r}</li>`).join('');
+
+    card.innerHTML = `
+      <div class="mc-header">
+        <div class="mc-left">
+          <span class="layer-badge layer-${m.analysis.layer}">${m.analysis.layer}</span>
+          <code class="mc-path">${m.path}</code>
+        </div>
+        <span class="complexity-badge cx-${m.analysis.complexity}">${m.analysis.complexity}</span>
+      </div>
+      <p class="mc-summary">${m.analysis.summary}</p>
+      ${resps ? `<ul class="mc-resps">${resps}</ul>` : ''}
+      <div class="mc-footer">
+        ${fns ? `<span class="mc-meta"><b>fn:</b> ${fns}</span>` : ''}
+        ${cls ? `<span class="mc-meta"><b>class:</b> ${cls}</span>` : ''}
+        <span class="mc-meta mc-lang">${m.language}</span>
+      </div>`;
+    list.appendChild(card);
+  });
+}
+
+function filterModules() {
+  const activeLayer = document.querySelector('.filter-btn.active')?.dataset.layer || '';
+  const query = document.getElementById('module-search').value.toLowerCase();
+  document.querySelectorAll('.module-card').forEach(card => {
+    const layerMatch = !activeLayer || card.dataset.layer === activeLayer;
+    const searchMatch = !query || card.dataset.path.includes(query);
+    card.style.display = (layerMatch && searchMatch) ? '' : 'none';
+  });
+}
+
+// ── Docs Tab ──────────────────────────────────────────────────────────────
+function renderDocs(md) {
+  document.getElementById('docs-content').innerHTML = marked.parse(md || '');
+
+  document.getElementById('copy-docs').addEventListener('click', () => {
+    navigator.clipboard.writeText(md || '');
+  });
+
+  document.getElementById('download-docs').addEventListener('click', () => {
+    const blob = new Blob([md || ''], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${analysisData.repo_name}-codexia.md`;
+    a.click();
+  });
+}
+
+// ── D3 Graph ──────────────────────────────────────────────────────────────
+function renderGraph(graphData) {
+  const container = document.getElementById('tab-graph');
+  const svg = document.getElementById('dep-graph');
+  if (!svg || svg.dataset.rendered) return;
+  svg.dataset.rendered = '1';
+
+  const W = container.clientWidth;
+  const H = Math.max(600, window.innerHeight - 250);
+
+  const svgEl = d3.select('#dep-graph')
+    .attr('width', W)
+    .attr('height', H);
+
+  const tooltip = document.getElementById('graph-tooltip');
+
+  const zoom = d3.zoom().scaleExtent([0.2, 3]).on('zoom', e => {
+    g.attr('transform', e.transform);
+  });
+  svgEl.call(zoom);
+  const g = svgEl.append('g');
+
+  // Arrow marker
+  svgEl.append('defs').append('marker')
+    .attr('id', 'arrow')
+    .attr('viewBox', '0 -5 10 10')
+    .attr('refX', 20).attr('refY', 0)
+    .attr('markerWidth', 6).attr('markerHeight', 6)
+    .attr('orient', 'auto')
+    .append('path')
+    .attr('d', 'M0,-5L10,0L0,5')
+    .attr('fill', '#444');
+
+  const sim = d3.forceSimulation(graphData.nodes)
+    .force('link', d3.forceLink(graphData.edges).id(d => d.id).distance(120))
+    .force('charge', d3.forceManyBody().strength(-300))
+    .force('center', d3.forceCenter(W / 2, H / 2))
+    .force('collision', d3.forceCollide().radius(d => d.size + 10));
+
+  graphSimulation = sim;
+
+  const link = g.append('g').selectAll('line')
+    .data(graphData.edges).enter().append('line')
+    .attr('stroke', '#2a2a2a')
+    .attr('stroke-width', 1.5)
+    .attr('marker-end', 'url(#arrow)');
+
+  const node = g.append('g').selectAll('g')
+    .data(graphData.nodes).enter().append('g')
+    .call(d3.drag()
+      .on('start', (e, d) => { if (!e.active) sim.alphaTarget(0.3).restart(); d.fx=d.x; d.fy=d.y; })
+      .on('drag', (e, d) => { d.fx=e.x; d.fy=e.y; })
+      .on('end', (e, d) => { if (!e.active) sim.alphaTarget(0); if (!isFrozen) { d.fx=null; d.fy=null; } })
+    );
+
+  node.append('circle')
+    .attr('r', d => d.size)
+    .attr('fill', d => d.color + '22')
+    .attr('stroke', d => d.color)
+    .attr('stroke-width', 2);
+
+  node.append('text')
+    .attr('text-anchor', 'middle')
+    .attr('dy', d => d.size + 14)
+    .attr('fill', '#aaa')
+    .attr('font-size', '10px')
+    .attr('font-family', 'JetBrains Mono, monospace')
+    .text(d => d.label);
+
+  node.on('mouseover', (e, d) => {
+    tooltip.style.display = 'block';
+    tooltip.innerHTML = `
+      <strong>${d.label}</strong><br>
+      <span class="tt-layer">${d.layer}</span> · ${d.language}<br>
+      <em>${d.summary}</em><br>
+      <code>${d.full_path}</code>
+    `;
+  }).on('mousemove', e => {
+    tooltip.style.left = (e.pageX + 12) + 'px';
+    tooltip.style.top = (e.pageY - 20) + 'px';
+  }).on('mouseout', () => {
+    tooltip.style.display = 'none';
+  });
+
+  sim.on('tick', () => {
+    link
+      .attr('x1', d => d.source.x).attr('y1', d => d.source.y)
+      .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
+    node.attr('transform', d => `translate(${d.x},${d.y})`);
+  });
+
+  // Legend
+  const legend = document.getElementById('graph-legend');
+  legend.innerHTML = '';
+  Object.entries(graphData.layer_colors || {}).forEach(([layer, color]) => {
+    legend.innerHTML += `<span class="legend-item"><span class="legend-dot" style="background:${color}"></span>${layer}</span>`;
+  });
+
+  // Controls
+  document.getElementById('btn-reset-zoom').addEventListener('click', () => {
+    svgEl.transition().call(zoom.transform, d3.zoomIdentity);
+  });
+  document.getElementById('btn-freeze').addEventListener('click', () => {
+    isFrozen = !isFrozen;
+    document.getElementById('btn-freeze').textContent = isFrozen ? 'Unfreeze' : 'Freeze';
+    if (!isFrozen) {
+      graphData.nodes.forEach(d => { d.fx = null; d.fy = null; });
+      sim.alphaTarget(0.1).restart();
+      setTimeout(() => sim.alphaTarget(0), 1000);
+    } else {
+      graphData.nodes.forEach(d => { d.fx = d.x; d.fy = d.y; });
+    }
+  });
+}
+</script>
+{% endblock %}
