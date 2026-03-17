@@ -190,3 +190,15 @@ Large repos on slow hardware can hit the 120s timeout per module. Switch to a li
 ---
 
 *Codexia — Turning Codebases Into Understanding*
+
+Screenshots
+<img width="1854" height="827" alt="image" src="https://github.com/user-attachments/assets/d0c9ff94-479e-4258-9d00-00adf310cfe8" />
+<img width="1845" height="825" alt="image" src="https://github.com/user-attachments/assets/133959c6-9f3c-41c2-b198-053891b7d366" />
+<img width="1482" height="800" alt="image" src="https://github.com/user-attachments/assets/85eab242-bf5a-4d5f-b301-347d3f1072ae" />
+<img width="1659" height="739" alt="image" src="https://github.com/user-attachments/assets/6306f435-967d-4690-9f4d-d928daefe840" />
+<img width="1433" height="724" alt="image" src="https://github.com/user-attachments/assets/f4b81065-dac8-49d9-8be2-2e3e7a225d2a" />
+
+
+
+
+
